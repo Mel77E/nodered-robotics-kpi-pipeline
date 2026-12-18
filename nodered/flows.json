@@ -1,0 +1,157 @@
+[
+  {
+    "id": "tab-robotics-kpi",
+    "type": "tab",
+    "label": "Robotics KPI Automation",
+    "disabled": false,
+    "info": "Automated MySQL -> Exception-Based QA -> Multi-Sheet Excel pipeline for Industrial Robotics KPIs."
+  },
+  {
+    "id": "mysql-config-robotics",
+    "type": "MySQLdatabase",
+    "name": "Robotics KPI MySQL",
+    "host": "${MYSQL_HOST}",
+    "port": "${MYSQL_PORT}",
+    "db": "${MYSQL_DATABASE}",
+    "tz": "UTC",
+    "charset": "UTF8MB4"
+  },
+  {
+    "id": "inject-schedule",
+    "type": "inject",
+    "z": "tab-robotics-kpi",
+    "name": "Weekly Refresh (Mon 08:00)",
+    "props": [
+      { "p": "payload" }
+    ],
+    "repeat": "",
+    "crontab": "00 08 * * 1",
+    "once": false,
+    "payload": "{\"category\":\"Industrial Robotics\",\"triggered_by\":\"schedule\"}",
+    "payloadType": "json",
+    "x": 160,
+    "y": 100,
+    "wires": [["fn-build-query"]]
+  },
+  {
+    "id": "inject-manual",
+    "type": "inject",
+    "z": "tab-robotics-kpi",
+    "name": "Manual Trigger: Robotics",
+    "props": [
+      { "p": "payload" }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "payload": "{\"category\":\"Industrial Robotics\",\"triggered_by\":\"manual\"}",
+    "payloadType": "json",
+    "x": 150,
+    "y": 160,
+    "wires": [["fn-build-query"]]
+  },
+  {
+    "id": "fn-build-query",
+    "type": "function",
+    "z": "tab-robotics-kpi",
+    "name": "Build Parameterized SQL",
+    "func": "const category = msg.payload.category || 'Industrial Robotics';\nmsg.meta = {\n    category,\n    triggered_by: msg.payload.triggered_by || 'manual',\n    started_at: new Date().toISOString()\n};\nmsg.topic = 'SELECT category, segment_name, display_label, region, report_year, installed_units, uptime_pct, cycle_efficiency_pct, avg_maintenance_usd FROM vw_robotics_kpi_extract WHERE category = ? ORDER BY segment_name, region, report_year;';\nmsg.payload = [category];\nreturn msg;",
+    "outputs": 1,
+    "x": 400,
+    "y": 130,
+    "wires": [["mysql-extract"]]
+  },
+  {
+    "id": "mysql-extract",
+    "type": "mysql",
+    "z": "tab-robotics-kpi",
+    "mydb": "mysql-config-robotics",
+    "name": "Extract KPI Series",
+    "x": 630,
+    "y": 130,
+    "wires": [["fn-qa-gate"]]
+  },
+  {
+    "id": "fn-qa-gate",
+    "type": "function",
+    "z": "tab-robotics-kpi",
+    "name": "Exception-Based QA Gate",
+    "func": "const rows = Array.isArray(msg.payload) ? msg.payload : [];\nconst YOY_THRESHOLD = 0.35;\nconst exceptions = [];\nconst bySegment = {};\n\nfor (const r of rows) {\n    if (!bySegment[r.segment_name]) bySegment[r.segment_name] = [];\n    bySegment[r.segment_name].push(r);\n}\n\nconst overview = [];\nfor (const [segment, items] of Object.entries(bySegment)) {\n    items.sort((a, b) => a.report_year - b.report_year);\n    let segExceptions = 0;\n    let prev = null;\n\n    for (const row of items) {\n        if (row.installed_units === null || row.uptime_pct === null || row.cycle_efficiency_pct === null) {\n            exceptions.push({ segment, region: row.region, year: row.report_year, rule: 'NULL_METRIC', detail: 'Required KPI value is NULL' });\n            segExceptions++;\n        }\n        if (row.uptime_pct !== null && (row.uptime_pct < 0 || row.uptime_pct > 100)) {\n            exceptions.push({ segment, region: row.region, year: row.report_year, rule: 'INVALID_BOUNDS', detail: `uptime_pct=${row.uptime_pct} out of [0, 100]` });\n            segExceptions++;\n        }\n        if (prev) {\n            if (row.report_year - prev.report_year > 1) {\n                for (let y = prev.report_year + 1; y < row.report_year; y++) {\n                    exceptions.push({ segment, region: row.region, year: y, rule: 'MISSING_YEAR', detail: `Gap detected between ${prev.report_year} and ${row.report_year}` });\n                    segExceptions++;\n                }\n            }\n            if (prev.installed_units && row.installed_units) {\n                const yoy = (row.installed_units - prev.installed_units) / prev.installed_units;\n                if (Math.abs(yoy) > YOY_THRESHOLD) {\n                    exceptions.push({ segment, region: row.region, year: row.report_year, rule: 'YOY_OUTLIER', detail: `YoY change ${(yoy * 100).toFixed(1)}% exceeds +/-35%` });\n                    segExceptions++;\n                }\n            }\n        }\n        prev = row;\n    }\n    overview.push({\n        segment,\n        rows: items.length,\n        exceptions: segExceptions,\n        status: segExceptions === 0 ? 'READY_TO_PUBLISH' : 'NEEDS_REVIEW'\n    });\n}\n\nconst stamp = new Date().toISOString().slice(0, 10);\nmsg.filename = `/data/output/${stamp}_robotics_kpi_report.json`;\nmsg.qa = {\n    rows_extracted: rows.length,\n    exceptions_found: exceptions.length,\n    publish_status: exceptions.length === 0 ? 'READY_TO_PUBLISH' : 'NEEDS_REVIEW',\n    overview,\n    exceptions,\n    segments: bySegment\n};\nmsg.payload = JSON.stringify(msg.qa, null, 2);\nreturn [msg, msg];",
+    "outputs": 2,
+    "x": 860,
+    "y": 130,
+    "wires": [["file-export"], ["fn-audit-insert"]]
+  },
+  {
+    "id": "file-export",
+    "type": "file",
+    "z": "tab-robotics-kpi",
+    "name": "Save Curated Payload",
+    "filename": "filename",
+    "filenameType": "msg",
+    "appendNewline": true,
+    "createDir": true,
+    "overwriteFile": "true",
+    "x": 1110,
+    "y": 90,
+    "wires": [[]]
+  },
+  {
+    "id": "fn-audit-insert",
+    "type": "function",
+    "z": "tab-robotics-kpi",
+    "name": "Prepare Audit Log SQL",
+    "func": "msg.topic = 'INSERT INTO pipeline_audit_log (triggered_by, category_filter, rows_extracted, exceptions_found, publish_status, output_filename) VALUES (?, ?, ?, ?, ?, ?);';\nmsg.payload = [\n    msg.meta.triggered_by,\n    msg.meta.category,\n    msg.qa.rows_extracted,\n    msg.qa.exceptions_found,\n    msg.qa.publish_status,\n    msg.filename\n];\nreturn msg;",
+    "outputs": 1,
+    "x": 1110,
+    "y": 170,
+    "wires": [["mysql-audit"]]
+  },
+  {
+    "id": "mysql-audit",
+    "type": "mysql",
+    "z": "tab-robotics-kpi",
+    "mydb": "mysql-config-robotics",
+    "name": "Write Audit Log",
+    "x": 1330,
+    "y": 170,
+    "wires": [[]]
+  },
+  {
+    "id": "catch-errors",
+    "type": "catch",
+    "z": "tab-robotics-kpi",
+    "name": "Catch Pipeline Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 150,
+    "y": 270,
+    "wires": [["fn-format-error"]]
+  },
+  {
+    "id": "fn-format-error",
+    "type": "function",
+    "z": "tab-robotics-kpi",
+    "name": "Format Error Alert",
+    "func": "msg.payload = {\n    level: 'ERROR',\n    timestamp: new Date().toISOString(),\n    source: msg.error && msg.error.source ? msg.error.source.name : 'unknown',\n    message: msg.error ? msg.error.message : 'Unhandled pipeline error'\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 390,
+    "y": 270,
+    "wires": [["debug-error"]]
+  },
+  {
+    "id": "debug-error",
+    "type": "debug",
+    "z": "tab-robotics-kpi",
+    "name": "Alert Log",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 600,
+    "y": 270,
+    "wires": []
+  }
+]

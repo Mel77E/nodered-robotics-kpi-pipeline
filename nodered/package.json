@@ -1,0 +1,9 @@
+{
+  "name": "nodered-robotics-kpi-pipeline",
+  "version": "1.0.0",
+  "description": "Node-RED flow dependencies for automated MySQL-to-Excel robotics KPI curation",
+  "private": true,
+  "dependencies": {
+    "node-red-node-mysql": "^2.0.0"
+  }
+}
