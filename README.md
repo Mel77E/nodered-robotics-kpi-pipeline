@@ -72,6 +72,7 @@ docker compose up -d
 
 Open Node-RED at `http://localhost:1880` and trigger **Manual Trigger: Robotics** (or wait for the Monday `08:00` schedule).
 
-## Synthetic Data Notice
+---
+*Disclaimer: All robotics KPI datasets, production logs, Node-RED flows, and quality reporting templates in this repository are fully synthetic and developed independently for demonstration purposes.*
 
-All segments, regional figures, and time-series KPIs in `sql/seed_data.sql` are 100% synthetic data created strictly for demonstration and automated testing.
+*Copyright (c) 2026 Melda Elmas. All rights reserved. Published for technical evaluation and portfolio review.*
